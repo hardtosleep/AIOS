@@ -26,6 +26,7 @@ AIOS/requirements-local.txt
 .env
 .env.*
 *.pem
+.ssh/
 
 # --- Long course documents: kept locally, not needed by teammates ---
 # Need to submit one to the teacher? Comment out its line below,

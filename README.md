@@ -71,6 +71,7 @@ uv pip install --python ".\venv\Scripts\python.exe" -r .\AIOS\requirements-runti
 | `Cerebrum/` | 上游 SDK 源码（Agent 端） |
 | `start-ollama.bat` / `start-kernel.bat` | 两个启动脚本 |
 | `verify_kernel.py` | 一键自检脚本 |
+| `push-to-github.bat` | 组长首次推送用的脚本，**组员不用管** |
 
 `venv/`、`ollama/`、`ollama-models/`、各种 `.zip` / `.log` 都是**本机生成的大文件，不在仓库里**，每人自己装。
 
@@ -130,6 +131,7 @@ uv pip install --python ".\venv\Scripts\python.exe" -r .\AIOS\requirements-runti
 
 | | |
 |---|---|
+| 课程仓库 | <https://github.com/hardtosleep/AIOS.git> |
 | 上游 AIOS | <https://github.com/agiresearch/AIOS> · main `292d98f`（2026-07-20） |
 | 上游 Cerebrum | <https://github.com/agiresearch/Cerebrum> · main `ab7e434`（同日），包名 `aios-agent-sdk 0.0.3` |
 | 验证环境 | Windows 原生（不用 WSL / Docker）、Python 3.10.11、Ollama v0.40.16、`qwen3:1.7b` |
