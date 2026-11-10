@@ -1,0 +1,35 @@
+# ============================================================
+#  AIOS course project - files that must NOT be pushed to GitHub
+#  (huge binaries, machine-generated stuff, local-only notes)
+# ============================================================
+
+# --- Big / local-only: never commit (several GB) ---
+venv/
+ollama/
+ollama-models/
+*.zip
+*.log
+*.tmp
+.speedprobe.bin
+
+# --- Runtime output of the kernel (recreated on startup) ---
+AIOS/proc/
+AIOS/root/
+**/__pycache__/
+**/*.py[cod]
+*.egg-info/
+
+# --- Deprecated dependency list (old pins break the install) ---
+AIOS/requirements-local.txt
+
+# --- Local secrets ---
+.env
+.env.*
+*.pem
+
+# --- Long course documents: kept locally, not needed by teammates ---
+# Need to submit one to the teacher? Comment out its line below,
+# or copy it into a docs/ folder by hand.
+AIOS大作业设计文档.md
+AIOS本地部署指引.md
+AIOS项目组员交接手册.md

@@ -1,0 +1,51 @@
+# Verified runtime dependency set for AIOS kernel
+# Host: Windows (native, no WSL), Python 3.10.11, D:\AIOS-Project\venv
+# AIOS main @ 292d98f78c835499df18cdb6de6325bba1895862
+#
+# INSTALL ORDER (important):
+#   1) D:\AIOS-Project\venv\Scripts\python.exe -m pip install -e D:\AIOS-Project\Cerebrum
+#   2) uv pip install --python "D:/AIOS-Project/venv/Scripts/python.exe" -r requirements-runtime.txt
+#      (uv is required: pip hits a sandbox safe-delete error on RECORD temp files)
+#
+# WHY NOT requirements.txt / requirements-local.txt:
+#   - upstream requirements.txt contains git+https://github.com/agiresearch/Cerebrum.git
+#     (unreachable from this network; Cerebrum is installed locally instead)
+#   - numpy==1.24.3 and click==8.1.7 would DOWNGRADE the versions pulled by the SDK
+#     (numpy 2.2.6 / click 8.5.1) and break chromadb / scikit-learn / uvicorn
+#   - llama_index==0.10.19 + llama_index_core==0.10.19 trigger an endless pip
+#     backtracking loop over llama-cloud-services / llama-parse metadata
+#
+# The SDK (step 1) already brings: chromadb, mcp, mem0ai, qdrant-client, redis,
+# openai, ollama, requests, scikit-learn, scipy, datasets, pydantic, rich,
+# uvicorn, watchdog, python-dotenv, PyYAML, hypothesis, numpy, pandas, etc.
+#
+# The packages below are the remaining STARTUP HARD IMPORTS. They are top-level
+# imports, so they cannot be skipped even when only the Ollama backend is used:
+#   torch               -> aios/context/simple_context.py:11
+#   transformers        -> aios/llm_core/local.py:1 (imported by adapter.py:3)
+#   llama-index-core    -> aios/storage/filesystem/vector_db.py:4
+#   litellm             -> aios/llm_core/adapter.py:7
+#   fastapi             -> runtime/launch.py:2
+#   sentence-transformers / nltk / librosa / soundfile / prompt_toolkit /
+#   tiktoken / requests_toolbelt / pulp / gdown / python-multipart
+#                       -> memory retrievers, storage, utils and CLI helpers
+#
+# Deliberately NO version pins: let the resolver work against what the SDK installed.
+# Verified working set: litellm 1.108.4, fastapi 0.162.2, transformers 5.20.2,
+# torch 2.14.1, sentence-transformers 6.2.0, llama-index-core 0.14.25, numpy 2.2.6.
+
+litellm
+fastapi
+transformers
+torch
+sentence-transformers
+prompt_toolkit
+tiktoken
+soundfile
+nltk
+librosa
+requests_toolbelt
+pulp
+gdown
+llama-index-core
+python-multipart
