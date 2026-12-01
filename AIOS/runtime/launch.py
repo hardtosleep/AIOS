@@ -234,6 +234,83 @@ def initialize_tool_manager() -> Any:
             "traceback": stack_trace
         })
 
+# Whitelisted keys so a typo in config.yaml does not explode the kernel at boot.
+_RR_FIXED_KEYS = {"time_slice", "max_batch", "poll_interval"}
+_MLFQ_KEYS = {
+    "levels",
+    "base_quantum",
+    "quantum_ratio",
+    "boost_interval",
+    "max_batch",
+    "poll_interval",
+    "enable_aging",
+    "demote_ratio",
+    "promote_ratio",
+}
+
+
+def _pick(config_section: dict, allowed: set) -> dict:
+    """Keep only known keys, ignore the rest with a warning."""
+    if not isinstance(config_section, dict):
+        return {}
+    picked = {}
+    for key, value in config_section.items():
+        if key in allowed:
+            picked[key] = value
+        else:
+            print(f"⚠️ Ignoring unknown scheduler option: {key}")
+    return picked
+
+
+def build_policy_scheduler(
+    policy: str, components: dict, scheduler_config: dict
+) -> Any:
+    """Build an experimental scheduler selected by ``scheduler.policy``.
+
+    Supported policies: ``rr_fixed`` (RR control group with the upstream
+    TypeError fixed) and ``mlfq`` (multi-level feedback queue).
+    FIFO / RR keep using the validated ``*_nonblock`` factories.
+    """
+    # The *_nonblock factories fill in None getters with the global queues.
+    # Constructing the scheduler directly bypasses that fallback, so resolve
+    # them here explicitly — otherwise every processing thread dies with
+    # "'NoneType' object is not callable" while /status still reports healthy.
+    from aios.hooks.stores._global import (
+        global_llm_req_queue_get_message,
+        global_memory_req_queue_get_message,
+        global_storage_req_queue_get_message,
+        global_tool_req_queue_get_message,
+    )
+
+    common = dict(
+        llm=components["llms"],
+        memory_manager=components["memory"],
+        storage_manager=components["storage"],
+        tool_manager=components["tool"],
+        log_mode=scheduler_config.get("log_mode", "console"),
+        get_llm_syscall=global_llm_req_queue_get_message,
+        get_memory_syscall=global_memory_req_queue_get_message,
+        get_storage_syscall=global_storage_req_queue_get_message,
+        get_tool_syscall=global_tool_req_queue_get_message,
+    )
+
+    if policy == "rr_fixed":
+        from aios.scheduler.rr_scheduler_fixed import RRSchedulerFixed
+
+        options = _pick(scheduler_config.get("rr") or {}, _RR_FIXED_KEYS)
+        print(f"🕒 Scheduler policy: rr_fixed {options}")
+        return RRSchedulerFixed(**common, **options)
+
+    if policy == "mlfq":
+        from aios.scheduler.mlfq_scheduler import MLFQScheduler
+
+        options = _pick(scheduler_config.get("mlfq") or {}, _MLFQ_KEYS)
+        print(f"🕒 Scheduler policy: mlfq {options}")
+        return MLFQScheduler(**common, **options)
+
+    raise ValueError(f"Unknown scheduler policy: {policy}")
+
+
 def initialize_scheduler(components: dict, scheduler_config: dict) -> Any:
     """Initialize scheduler with components and configuration."""
     try:
@@ -245,8 +322,17 @@ def initialize_scheduler(components: dict, scheduler_config: dict) -> Any:
         # if use_context and isinstance(scheduler_config.get("scheduler_type"), str) and scheduler_config.get("scheduler_type").lower() == "fifo":
         #     raise ValueError("FIFO scheduler cannot be used with context management enabled. Please either disable context management or use Round Robin scheduler.")
 
-        # Round Robin scheduler
-        if use_context:
+        # Policy selection: explicit scheduler.policy wins over use_context_manager.
+        # Empty policy keeps the original behaviour (fifo when context is off).
+        policy = str(scheduler_config.get("policy") or "").strip().lower()
+        if not policy:
+            policy = "rr" if use_context else "fifo"
+
+        if policy in ("rr_fixed", "mlfq"):
+            scheduler = build_policy_scheduler(
+                policy, components, scheduler_config
+            )
+        elif use_context:
             scheduler = rr_scheduler(
                 llm=components["llms"],   
                 memory_manager=components["memory"],

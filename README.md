@@ -71,6 +71,9 @@ uv pip install --python ".\venv\Scripts\python.exe" -r .\AIOS\requirements-runti
 | `Cerebrum/` | 上游 SDK 源码（Agent 端） |
 | `start-ollama.bat` / `start-kernel.bat` | 两个启动脚本 |
 | `verify_kernel.py` | 一键自检脚本 |
+| `AIOS/aios/scheduler/rr_scheduler_fixed.py` | **新增**：修好上游 TypeError 的 RR 对照组 |
+| `AIOS/aios/scheduler/mlfq_scheduler.py` | **新增**：MLFQ 调度器（接口已冻结） |
+| `experiments/` | **新增**：模拟负载 + 指标打点 + 三策略对比实验 |
 | `push-to-github.bat` | 组长首次推送用的脚本，**组员不用管** |
 
 `venv/`、`ollama/`、`ollama-models/`、各种 `.zip` / `.log` 都是**本机生成的大文件，不在仓库里**，每人自己装。
@@ -81,25 +84,61 @@ uv pip install --python ".\venv\Scripts\python.exe" -r .\AIOS\requirements-runti
 
 | 要做的 | 位置 |
 |---|---|
-| 加新调度器 | 在 `AIOS/aios/scheduler/` 新建 `mlfq_scheduler.py`，照 `base.py` 的 `BaseScheduler` 接口写（`get_llm_syscall` / `process_llm_requests` / `start` / `stop`） |
-| 让内核能选 MLFQ | `AIOS/runtime/launch.py:237-275` 的 `if/else` —— 现在靠 `llms.use_context_manager` 硬切 FIFO / RR，**没有策略注册表**，加一个分支就行 |
-| 修 RR 对照组 | `AIOS/aios/scheduler/rr_scheduler.py:181` 把单个 `LLMSyscall` 传给期望 list 的批量函数，会抛 `TypeError`。**新建 `rr_scheduler_fixed.py`，别改上游原文件** |
-| 采指标 | `AIOS/aios/syscall/syscall.py` 里 `if done: break` 在 append 之前，返回的四个时间列表全空 → 我们自己打点 |
+| **切换调度策略** | `AIOS/aios/config/config.yaml` 的 `scheduler.policy`：`fifo`（默认）/ `rr` / `rr_fixed` / `mlfq`。改完重启内核 |
+| MLFQ 算法本体 | `AIOS/aios/scheduler/mlfq_scheduler.py`。只改 `_select_level` / `_account` / `_maybe_boost` 三个钩子，**别动构造签名**（接口已冻结） |
+| RR 对照组 | `AIOS/aios/scheduler/rr_scheduler_fixed.py`。上游原文件 `rr_scheduler.py` **保持不动**，用于对比复现缺陷 |
+| 实验参数 | 命令行传，见第 7 节；也可改 `config.yaml` 的 `scheduler.mlfq` 段 |
+| 加指标 | `experiments/metrics.py` 的 `summarize()`，输出列同时进 CSV 和 Markdown |
 | 抢占 / 上下文 | `AIOS/aios/context/simple_context.py`（`generate_response_with_interruption` + `context_dict`） |
+
+> ⚠️ 别绕过 `launch.build_policy_scheduler()` 直接 `new` 调度器。工厂会补上四个全局队列 getter，绕过的话四个调度线程会全崩，而 `/status` 仍然返回 200（假健康）。
 
 ---
 
 ## 6. 已经验证过的事实
 
 - ✅ **FIFO 可用**：3 个并发 Agent 全部 HTTP 200，返回 `AIOS OK`。
-- ❌ **RR 开箱是坏的**：把 `use_context_manager` 改成 `true` 就会走 RR，请求全超时。修好前别开。
-- ✅ **本地 Ollama 支持流式中断并保存部分文本**，但 LiteLLM 路径没调 `load_context`，断点续跑没闭环 → 这是我们可以补的增量。
-- ✅ **四个时间指标列表实测是 `[]`**（等待/周转/开始/结束时间全空），所以实验指标必须自己采，截图就是现成的报告证据。
+- ✅ **MLFQ 可用**：`policy: mlfq` 启动，内核日志打印 `🕒 Scheduler policy: mlfq`，3 个并发真实请求全部 200。
+- ❌→✅ **上游 RR 确实坏的**：`rr_scheduler.py:181` 抛 `TypeError: 'LLMSyscall' object is not iterable`，实测 0/8 完成；`rr_scheduler_fixed.py` 修好后 8/8 完成。**上游原文件不动**，方便报告里对比。
+- ✅ **四个时间指标列表实测是 `[]`**（等待/周转/开始/结束全空），因为 `syscall.py:192` 的 `if done: break` 在 append 之前。所以指标必须自采——`experiments/metrics.py` 直接从 syscall 对象读时间戳。
 - ⚠️ **配置里只能留已拉取的模型**：`adapter.py:475` + `utils.py:378` 要求 config 里所有模型都可用，留着没拉的 `qwen3:4b` 不会在启动时报错，会在**第一次推理**才返回 500。
+- ⚠️ **`/status` 200 不代表调度器活着**：线程崩了状态照样 ok，要看内核日志有没有 `Exception in thread process_llm_requests`。
 
 ---
 
-## 7. 分工与排期
+## 7. 跑实验（不用起内核算）
+
+```powershell
+# 接口契约自检：改完代码先跑这个
+.\venv\Scripts\python.exe experiments\verify_schedulers.py
+
+# 三策略对比（串行推理：最能体现 MLFQ 的价值）
+.\venv\Scripts\python.exe experiments\run_experiments.py `
+    --scenario poisson --profile typed --n 48 --agents 6 `
+    --rate 20 --max-concurrency 1 --base-quantum 0.2 --boost-interval 2 `
+    --repeats 3 --out experiments\results_serial
+
+# 复现上游 RR 崩溃
+.\venv\Scripts\python.exe experiments\run_experiments.py --policies rr --n 8 --repeats 1
+```
+
+结果写到 `--out` 目录：`summary.csv`、`summary.md`、`raw_<policy>.csv`、`workload.csv`。
+
+**串行推理（并发 1）实测，n=48，3 轮均值：**
+
+| 策略 | 平均等待 | 短任务周转 | 长任务周转 | 吞吐 |
+|---|---|---|---|---|
+| fifo | 5.67s | 5.72s | 5.68s | 3.52/s |
+| rr_fixed | 5.50s | 5.57s | 5.54s | 3.58/s |
+| mlfq | **5.00s** | **4.26s** | 6.01s | 3.58/s |
+
+结论：MLFQ 把**交互型短任务**的周转时间压低 **25.6%**，代价是长任务慢 5.8%——这正是 MLFQ 的设计意图（牺牲批处理保交互），不是缺陷。全局平均值会被长任务拉回去，报告里必须按任务类型拆分看。
+
+> ⚠️ 实验里 FIFO 的 `batch_interval` 调到了 0.05s。默认 1.0s 会让它每轮空等一秒，测出来的是等待而非策略差异。要复现真实默认行为就加 `--fifo-batch-interval 1.0`。
+
+---
+
+## 8. 分工与排期
 
 | 成员 | 主要负责 |
 |---|---|
@@ -111,14 +150,14 @@ uv pip install --python ".\venv\Scripts\python.exe" -r .\AIOS\requirements-runti
 | 周 | 目标 |
 |---|---|
 | W1 | ✅ 已完成：环境部署 + 内核跑通（就是本仓库） |
-| W2 | 修 RR 对照组、冻结 `MLFQScheduler` 接口、搭好 MockLLM 模拟负载 |
-| W3 | 实现 MLFQ 主体 + 抢占 / 上下文切换 |
+| W2 | ✅ 已完成：RR 对照组、`MLFQScheduler` 接口冻结、MockLLM 模拟负载与指标打点 |
+| W3 | MLFQ 算法调优（异步派发、精确 quantum 判定）+ 抢占 / 上下文切换 |
 | W4 | 全面实验、出图、补资源感知最小集（有余力才做） |
 | W5 | 端到端验证、报告收尾（只有 4 周就并进 W4 末） |
 
 ---
 
-## 8. 几件别忘的事
+## 9. 几件别忘的事
 
 1. **别提交** `venv/`、`ollama/`、`ollama-models/`、`*.zip`、`*.log` —— `.gitignore` 已挡住，别用 `git add -f` 硬加。
 2. **往 `config.yaml` 填了真实 API key 就不要 commit**（目前全是空的，安全）。
@@ -127,7 +166,7 @@ uv pip install --python ".\venv\Scripts\python.exe" -r .\AIOS\requirements-runti
 
 ---
 
-## 9. 版本与出处
+## 10. 版本与出处
 
 | | |
 |---|---|

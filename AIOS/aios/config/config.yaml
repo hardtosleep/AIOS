@@ -127,6 +127,25 @@ tool:
 
 scheduler:
   log_mode: "console" # choose from [console, file]
+  # 调度策略：fifo | rr | rr_fixed | mlfq
+  # 留空则沿用旧行为（llms.use_context_manager=false -> fifo, true -> rr）
+  policy: "fifo"
+  # rr_fixed 对照组参数（仅 policy=rr_fixed 生效）
+  rr:
+    time_slice: 1.0
+    max_batch: 16
+    poll_interval: 0.01
+  # MLFQ 参数（仅 policy=mlfq 生效）
+  mlfq:
+    levels: 3            # 队列级数
+    base_quantum: 0.5    # Q0 时间片（秒）
+    quantum_ratio: 2.0   # 每降一级时间片放大倍数
+    boost_interval: 5.0  # 老化提升周期（秒），<=0 关闭
+    max_batch: 4         # 一轮最多派发请求数
+    poll_interval: 0.01
+    enable_aging: true
+    demote_ratio: 0.9    # 耗时/时间片 >= 该值判定用满，降级
+    promote_ratio: 0.25  # 耗时/时间片 <= 该值判定短任务，提升
 
 agent_factory:
   log_mode: "console" # choose from [console, file]
