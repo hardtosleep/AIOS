@@ -246,6 +246,13 @@ _MLFQ_KEYS = {
     "enable_aging",
     "demote_ratio",
     "promote_ratio",
+    # v2 (W3): async dispatch, preemption, admission, metrics
+    "async_dispatch",
+    "preemptive",
+    "enable_admission",
+    "max_llm_concurrency",
+    "default_token_budget",
+    "metrics_output",
 }
 
 

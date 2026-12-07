@@ -138,14 +138,21 @@ scheduler:
   # MLFQ 参数（仅 policy=mlfq 生效）
   mlfq:
     levels: 3            # 队列级数
-    base_quantum: 0.5    # Q0 时间片（秒）
+    base_quantum: 2.0    # Q0 时间片（秒）；E6 演示用 2.0：Windows 下过细切片会导致 Ollama 流频繁中断、端口复用崩溃
     quantum_ratio: 2.0   # 每降一级时间片放大倍数
     boost_interval: 5.0  # 老化提升周期（秒），<=0 关闭
-    max_batch: 4         # 一轮最多派发请求数
+    max_batch: 4         # 批模式一轮最多派发请求数；异步模式未设并发名额时兼作在飞上限
     poll_interval: 0.01
     enable_aging: true
-    demote_ratio: 0.9    # 耗时/时间片 >= 该值判定用满，降级
+    demote_ratio: 0.9    # 耗时/时间片 >= 该值判定用满，降级（批模式）
     promote_ratio: 0.25  # 耗时/时间片 <= 该值判定短任务，提升
+    # ---- v2（W3）新增 ----
+    async_dispatch: true       # 异步派发：单请求独立执行，消除批屏障
+    preemptive: true           # R5：高层抢占低层（需后端支持中断）
+    enable_admission: true     # 资源感知准入（消融实验置 false）
+    max_llm_concurrency: 3     # LLM 并发名额（「核数」抽象）
+    default_token_budget: null # 每 Agent Token 预算；null = 不启用
+    metrics_output: null       # 指标 JSONL 路径；null = 只留内存
 
 agent_factory:
   log_mode: "console" # choose from [console, file]

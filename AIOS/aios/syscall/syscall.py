@@ -110,7 +110,11 @@ class SyscallExecutor:
         with self.id_lock:
             self.id += 1
             syscall_id = self.id
-        
+
+        # Course project fix (G2): keep ONE stable pid across resubmissions.
+        # Upstream incremented the id inside the loop, so every interrupted
+        # retry got a new pid and SimpleContextManager.context_dict[pid]
+        # could never be found again — the restore loop was broken by design.
         while True:
             # syscall = copy.deepcopy(syscall)
             syscall = self.create_syscall(agent_name, query)
@@ -188,22 +192,21 @@ class SyscallExecutor:
             # breakpoint()
 
             completed_response = syscall.get_response()
-            
-            if syscall.get_status() == "done":
-                break
-            
-            # breakpoint()
-            
-            # Calculate timing metrics
+
+            # Course project fix (G4 / V6): upstream had `if done: break`
+            # BEFORE these appends, so normally-completed requests returned
+            # four empty lists. Record unconditionally at the completion
+            # point, then break.
             start_time = syscall.get_start_time()
             end_time = syscall.get_end_time()
-            waiting_time = start_time - syscall.get_created_time()
-            turnaround_time = end_time - syscall.get_created_time()
+            if start_time is not None and end_time is not None:
+                waiting_times.append(start_time - syscall.get_created_time())
+                turnaround_times.append(end_time - syscall.get_created_time())
+                start_times.append(start_time)
+                end_times.append(end_time)
 
-            start_times.append(start_time)
-            end_times.append(end_time)
-            waiting_times.append(waiting_time)
-            turnaround_times.append(turnaround_time)
+            if syscall.get_status() == "done":
+                break
 
         return {
             "response": completed_response,

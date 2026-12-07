@@ -48,6 +48,13 @@ class SimpleContextManager(BaseContextManager):
         """
         BaseContextManager.__init__(self)
         self.context_dict = {}
+        # Course project (G4): context-switch overhead instrumentation.
+        self.switch_stats = {
+            "saves": 0,
+            "restores": 0,
+            "save_time": 0.0,
+            "restore_time": 0.0,
+        }
 
     def get_streaming_completion_response(
             self, 
@@ -58,7 +65,8 @@ class SimpleContextManager(BaseContextManager):
             temperature: float,
             max_tokens: int,
             response_format: Optional[Dict[str, Any]] = None,
-            stream: bool = True
+            stream: bool = True,
+            api_base: Optional[str] = None
         ) -> Any:
         """
         Get a completion response from either litellm or OpenAI client.
@@ -93,7 +101,12 @@ class SimpleContextManager(BaseContextManager):
                 
             if response_format and stream:
                 kwargs["response_format"] = response_format
-                
+
+            # Course project fix: adapter passes api_base (e.g. Ollama URL);
+            # upstream signature dropped it, raising TypeError on this path.
+            if api_base:
+                kwargs["api_base"] = api_base
+
             return completion(**kwargs)
         else:
             # Use OpenAI client
@@ -295,7 +308,8 @@ class SimpleContextManager(BaseContextManager):
             max_tokens: int,
             pid: Union[int, str], 
             time_limit: float,
-            response_format: Optional[Dict[str, Any]] = None
+            response_format: Optional[Dict[str, Any]] = None,
+            api_base: Optional[str] = None
         ) -> Tuple[Any, bool]:
         """
         Save the context of an LLM generation.
@@ -358,14 +372,17 @@ class SimpleContextManager(BaseContextManager):
             
         # Handle tool calls (non-streaming)
         if tools:
-            response = self._get_completion_response(
+            # Course project fix: upstream called self._get_completion_response,
+            # which does not exist anywhere (AttributeError on the tool path).
+            response = self.get_streaming_completion_response(
                 model_or_client=model,
                 model_name=model_name,
                 messages=messages,
                 tools=tools,
                 temperature=temperature,
                 max_tokens=max_tokens,
-                stream=False
+                stream=False,
+                api_base=api_base
             )
             
             # Process tool calls response
@@ -377,6 +394,30 @@ class SimpleContextManager(BaseContextManager):
                 
             return completed_response, True
         
+        # ---- Course project (G2): close the save/restore loop ----
+        # Upstream only SAVED partial text on interruption; the LiteLLM path
+        # never called load_context(pid), so a resumed request started over.
+        # Now: if a saved partial generation exists for this pid, feed it back
+        # as an assistant turn plus a continue instruction, and accumulate new
+        # deltas on top of it. Combined with the stable-pid fix in
+        # syscall.py (_execute_syscall), interrupted requests truly resume.
+        # Known limitation: this is text-based resumption, not a KV-cache
+        # snapshot (reported honestly, see design doc §7.4).
+        restore_start = time.time()
+        saved = self.load_context(pid)
+        if isinstance(saved, str) and saved:
+            messages = messages + [
+                {"role": "assistant", "content": saved},
+                {"role": "user", "content": "Continue your previous answer exactly where you left off. Do not repeat what you already said."},
+            ]
+            initial_content = saved
+            self.switch_stats["restores"] += 1
+            self.switch_stats["restore_time"] += time.time() - restore_start
+        else:
+            # Upstream used messages[-1]["content"] (the USER prompt) as the
+            # initial accumulator, prepending the question to every answer.
+            initial_content = ""
+
         # Handle streaming text or JSON responses
         stream_response = self.get_streaming_completion_response(
             model_or_client=model,
@@ -386,22 +427,25 @@ class SimpleContextManager(BaseContextManager):
             temperature=temperature,
             max_tokens=max_tokens,
             response_format=response_format if message_return_type == "json" else None,
-            stream=True
+            stream=True,
+            api_base=api_base
         )
-        
-        # Get initial content from the last message
-        initial_content = messages[-1]["content"] if messages and "content" in messages[-1] else ""
-        
+
         # Process the streaming response
-        completed_response, finished = self.process_streaming_completion_response(
+        # Course project fix: upstream called the non-existent
+        # process_streaming_completion_response (AttributeError).
+        completed_response, finished = self.process_completion_streaming_response(
             response=stream_response,
             initial_content=initial_content,
             time_limit=time_limit
         )
-        
+
         if not finished:
-            # Store the response
+            # Store the response (PCB save)
+            save_start = time.time()
             self.context_dict[str(pid)] = completed_response
+            self.switch_stats["saves"] += 1
+            self.switch_stats["save_time"] += time.time() - save_start
         else:
             self.clear_context(str(pid))
         return completed_response, finished

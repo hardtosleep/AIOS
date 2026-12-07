@@ -417,7 +417,7 @@ class LLMAdapter:
         elif isinstance(error, APIError): # General API error from provider
             status_code = 502 # Bad Gateway (if error seems provider-side)
             user_message = f"API Error from model '{model_name}'. The provider reported an issue."
-        elif isinstance(error, litellm.exceptions.NotFound):
+        elif isinstance(error, litellm.exceptions.NotFoundError):
             status_code = 404 # Not Found
             user_message = f"Model Not Found: The specified model '{model_name}' could not be found or accessed."
         # --- Add more specific exception checks as needed ---

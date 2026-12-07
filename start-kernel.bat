@@ -14,6 +14,8 @@ set "LITELLM_LOCAL_MODEL_COST_MAP=True"
 set "HF_HUB_OFFLINE=1"
 set "TRANSFORMERS_OFFLINE=1"
 set "ANONYMIZED_TELEMETRY=False"
+REM Windows GBK console cannot print emoji in kernel logs; force UTF-8 IO
+set "PYTHONIOENCODING=utf-8"
 
 if not exist "%PY%" goto :novenv
 cd /d "%ROOT%AIOS"

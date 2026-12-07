@@ -199,3 +199,46 @@ def rr_scheduler_nonblock(params: SchedulerParams):
     scheduler = RRScheduler(**params.model_dump())
 
     return scheduler
+
+
+def _fill_global_getters(params: SchedulerParams) -> None:
+    """Course project: shared getter injection for the new policy factories."""
+    if params.get_llm_syscall is None:
+        from aios.hooks.stores._global import global_llm_req_queue_get_message
+        params.get_llm_syscall = global_llm_req_queue_get_message
+
+    if params.get_memory_syscall is None:
+        from aios.hooks.stores._global import global_memory_req_queue_get_message
+        params.get_memory_syscall = global_memory_req_queue_get_message
+
+    if params.get_storage_syscall is None:
+        from aios.hooks.stores._global import global_storage_req_queue_get_message
+        params.get_storage_syscall = global_storage_req_queue_get_message
+
+    if params.get_tool_syscall is None:
+        from aios.hooks.stores._global import global_tool_req_queue_get_message
+        params.get_tool_syscall = global_tool_req_queue_get_message
+
+
+@validate(SchedulerParams)
+def mlfq_scheduler_nonblock(params: SchedulerParams):
+    """Course project (G1): MLFQ scheduler factory.
+
+    Mirrors ``fifo_scheduler_nonblock``'s getter injection. Policy-specific
+    options (levels / quantums / admission / ...) are passed by
+    ``runtime.launch.build_policy_scheduler`` from config.yaml; this factory
+    constructs with defaults for SDK-style usage.
+    """
+    from aios.scheduler.mlfq_scheduler import MLFQScheduler
+
+    _fill_global_getters(params)
+    return MLFQScheduler(**params.model_dump())
+
+
+@validate(SchedulerParams)
+def rr_fixed_scheduler_nonblock(params: SchedulerParams):
+    """Course project (G6): fixed-RR control group factory."""
+    from aios.scheduler.rr_scheduler_fixed import RRSchedulerFixed
+
+    _fill_global_getters(params)
+    return RRSchedulerFixed(**params.model_dump())

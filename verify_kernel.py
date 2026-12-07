@@ -97,7 +97,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=["status", "query", "all"])
     parser.add_argument("--agents", type=int, default=3)
-    parser.add_argument("--prompt", default="Reply with exactly: AIOS OK")
+    parser.add_argument("--prompt", default="Reply with exactly: AIOS OK /no_think")
     args = parser.parse_args()
 
     ok = True
