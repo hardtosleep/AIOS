@@ -1,0 +1,55 @@
+[
+  {
+    "agent": "agent_chat_1",
+    "http": 200,
+    "elapsed": 2.69,
+    "chars": 7,
+    "waiting_times": [
+      0.11715078353881836
+    ],
+    "turnaround_times": [
+      2.6786563396453857
+    ],
+    "preview": "AIOS OK",
+    "text": "AIOS OK"
+  },
+  {
+    "agent": "agent_chat_0",
+    "http": 200,
+    "elapsed": 3.7,
+    "chars": 7,
+    "waiting_times": [
+      0.12131810188293457
+    ],
+    "turnaround_times": [
+      3.6826658248901367
+    ],
+    "preview": "AIOS OK",
+    "text": "AIOS OK"
+  },
+  {
+    "agent": "agent_batch",
+    "http": 200,
+    "elapsed": 20.28,
+    "chars": 1891,
+    "waiting_times": [
+      0.11811590194702148,
+      0.1043705940246582,
+      0.10865378379821777,
+      0.10963106155395508,
+      0.11145305633544922,
+      0.10192489624023438
+    ],
+    "turnaround_times": [
+      2.178377151489258,
+      6.014516592025757,
+      2.212759017944336,
+      4.200490474700928,
+      2.213305711746216,
+      3.432178020477295
+    ],
+    "preview": "CPU scheduling is a critical component of operating systems that determines whic",
+    "text": "CPU scheduling is a critical component of operating systems that determines which process executes next, aiming to maximize efficiency, fairness, and resource utilization. The goal is to balance the needs of competing processes, ensuring timely execution and minimizing idle time.Schedulers use various algorithms to achieve this, each with distinct characteristics and trade-offs.\n\nThe most common algorithms include **FIFO (First-In-First-OutCPU scheduling is a critical component of operating systems that determines which process executes next, aiming to maximize efficiency, fairness, and resource utilization. The most common algorithms include **FIFO (First-In-First-Out)**, **SJF (Shortest Job Next)**, and **Round Robin (RR)**. While FIFO is simple and easy to implement, it can lead to long wait times for processes with longer burst times, as described by the \"Belady's Optimal Page Replacement\" principle.  \n\nSJF prioritizes processes with the shortest estimated remaining execution time, ensuring minimal average waiting time. It is optimal for minimizing average waiting time but requires accurate estimation of process durations, which can be challenging in dynamic environments. This algorithm balances fairness and efficiency but may suffer from overhead in determining shortest jobs.  \n\nRound Robin, a preemptive algorithm, allocates time slices (quantums) to each process, ensuring fairness. It guarantees timely execution but incurs high context switch overhead due to frequent process switching. The choice of algorithm depends on factors like process priority, resource availability, and system requirements. Modern OSes often combine algorithms, using priority queues or hybrid approaches to balance performance and fairness. Ultimately, effective scheduling requires careful trade-offs between speed, fairness, and resource utilization to optimize system performance."
+  }
+]
+DEMO PASS: 短请求先于长请求完成（MLFQ 保交互）

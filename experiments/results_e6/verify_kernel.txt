@@ -1,0 +1,9 @@
+=== kernel status ===
+  GET /status                HTTP 200  {"status": "ok", "message": "All core components are active."}
+  GET /core/status           HTTP 200  {"llms": "active", "storage": "active", "memory": "active", "tool": "active", "scheduler": "active", "factory": "active"}
+  GET /core/llms/list        HTTP 200  {"status": "success", "llms": [{"name": "qwen3:1.7b", "backend": "ollama", "hostname": "http://localhost:11434"}]}
+=== concurrent LLM syscalls (3 agents) ===
+  agent_0: HTTP 200  1.37s  {"response": {"response_class": "llm", "response_message": "AIOS OK", "tool_calls": null, "finished": true, "error": null, "status_code": 200}, "start_times": [1796657434.9302685], "end_times": [1796657436.1753173], "waiting_times": [0.12677741050720215], "turnaround_times": [1.371826171875]}
+  agent_1: HTTP 200  2.18s  {"response": {"response_class": "llm", "response_message": "AIOS OK", "tool_calls": null, "finished": true, "error": null, "status_code": 200}, "start_times": [1796657434.934645], "end_times": [1796657436.9850118], "waiting_times": [0.10644364356994629], "turnaround_times": [2.1568105220794678]}
+  agent_2: HTTP 200  3.09s  {"response": {"response_class": "llm", "response_message": "AIOS OK", "tool_calls": null, "finished": true, "error": null, "status_code": 200}, "start_times": [1796657434.934645], "end_times": [1796657437.891697], "waiting_times": [0.13115382194519043], "turnaround_times": [3.0882058143615723]}
+=== RESULT: PASS ===

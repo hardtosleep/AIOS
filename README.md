@@ -71,9 +71,12 @@ uv pip install --python ".\venv\Scripts\python.exe" -r .\AIOS\requirements-runti
 | `Cerebrum/` | 上游 SDK 源码（Agent 端） |
 | `start-ollama.bat` / `start-kernel.bat` | 两个启动脚本 |
 | `verify_kernel.py` | 一键自检脚本 |
-| `AIOS/aios/scheduler/rr_scheduler_fixed.py` | **新增**：修好上游 TypeError 的 RR 对照组 |
-| `AIOS/aios/scheduler/mlfq_scheduler.py` | **新增**：MLFQ 调度器（接口已冻结） |
-| `experiments/` | **新增**：模拟负载 + 指标打点 + 三策略对比实验 |
+| `AIOS/aios/scheduler/rr_scheduler_fixed.py` | **新增**：修好上游 TypeError 的 RR 对照组（v2：时间片用尽回队轮转） |
+| `AIOS/aios/scheduler/mlfq_scheduler.py` | **新增**：MLFQ 调度器（v2：异步派发 + 单请求时间片 + 真抢占 + 准入） |
+| `AIOS/aios/scheduler/admission.py` | **新增**：资源感知准入（并发名额 + 每 Agent Token 预算/记账） |
+| `AIOS/aios/scheduler/metrics.py` | **新增**：内核指标采集（完成点 W/T 打点 + 切换开销 + JSONL 异步落盘） |
+| `experiments/` | **新增**：模拟负载 + 指标打点 + E2–E5 实验脚本 + 绘图 |
+| `experiments/e6_demo.py` | **新增**：真实 Ollama 后端的长短请求混合演示 |
 | `push-to-github.bat` | 组长首次推送用的脚本，**组员不用管** |
 
 `venv/`、`ollama/`、`ollama-models/`、各种 `.zip` / `.log` 都是**本机生成的大文件，不在仓库里**，每人自己装。
@@ -100,7 +103,12 @@ uv pip install --python ".\venv\Scripts\python.exe" -r .\AIOS\requirements-runti
 - ✅ **FIFO 可用**：3 个并发 Agent 全部 HTTP 200，返回 `AIOS OK`。
 - ✅ **MLFQ 可用**：`policy: mlfq` 启动，内核日志打印 `🕒 Scheduler policy: mlfq`，3 个并发真实请求全部 200。
 - ❌→✅ **上游 RR 确实坏的**：`rr_scheduler.py:181` 抛 `TypeError: 'LLMSyscall' object is not iterable`，实测 0/8 完成；`rr_scheduler_fixed.py` 修好后 8/8 完成。**上游原文件不动**，方便报告里对比。
-- ✅ **四个时间指标列表实测是 `[]`**（等待/周转/开始/结束全空），因为 `syscall.py:192` 的 `if done: break` 在 append 之前。所以指标必须自采——`experiments/metrics.py` 直接从 syscall 对象读时间戳。
+- ❌→✅ **四个时间指标列表原本是 `[]`**（等待/周转/开始/结束全空），因为 `syscall.py` 的 `if done: break` 在 append 之前。**v2 已修**（append 提前到 break 之前），真实内核也能读到 W/T；`experiments/metrics.py` 仍直接从 syscall 对象读时间戳做双保险。
+- ❌→✅ **上游恢复链路是断的**：`simple_context.py` LiteLLM 路径只存不取、`syscall.py` 每次重试 pid+1 导致 `context_dict[pid]` 永远对不上，还调用了两个不存在的方法（`_get_completion_response` / `process_streaming_completion_response`，一调用就 AttributeError）。**v2 全部修复**：稳定 pid + `load_context` 回填 assistant 续写 + 正确方法名，E6 实测长请求被切断后能续出完整文本。
+- ⚠️ **`config_manager.py` 原本不带 encoding 读 YAML**：中文注释在 Windows GBK 环境下直接 `UnicodeDecodeError`，已改为显式 `utf-8`。
+- ❌→✅ **上下文管理路径还有两个上游雷**（E6 实测踩到）：`adapter.py:844` 传 `api_base` 但 `SimpleContextManager` 签名没有（TypeError）；`adapter.py:420` 引用 litellm 1.108.4 不存在的 `exceptions.NotFound`（AttributeError 掩盖原始错误）。均已修（补参数透传 / 改 `NotFoundError`）。
+- ⚠️ **Windows GBK 控制台会吞内核报错**：日志 emoji print 崩溃把真实初始化错误盖住，`start-kernel.bat` 已设 `PYTHONIOENCODING=utf-8`。
+- ⚠️ **真实后端别用太细的时间片**：quantum 0.5s 下长请求被切 44–66 片，Ollama llama-server 在 Windows 上端口复用崩溃；E6 演示用 2.0s。qwen3 思考模式需 `/no_think`（脚本已内置）。
 - ⚠️ **配置里只能留已拉取的模型**：`adapter.py:475` + `utils.py:378` 要求 config 里所有模型都可用，留着没拉的 `qwen3:4b` 不会在启动时报错，会在**第一次推理**才返回 500。
 - ⚠️ **`/status` 200 不代表调度器活着**：线程崩了状态照样 ok，要看内核日志有没有 `Exception in thread process_llm_requests`。
 
@@ -109,32 +117,45 @@ uv pip install --python ".\venv\Scripts\python.exe" -r .\AIOS\requirements-runti
 ## 7. 跑实验（不用起内核算）
 
 ```powershell
-# 接口契约自检：改完代码先跑这个
+# 接口契约自检（10 项）：改完代码先跑这个
 .\venv\Scripts\python.exe experiments\verify_schedulers.py
 
-# 三策略对比（串行推理：最能体现 MLFQ 的价值）
+# E2 三策略对比（v2 异步派发，串行推理：最能体现 MLFQ 的价值）
 .\venv\Scripts\python.exe experiments\run_experiments.py `
     --scenario poisson --profile typed --n 48 --agents 6 `
     --rate 20 --max-concurrency 1 --base-quantum 0.2 --boost-interval 2 `
-    --repeats 3 --out experiments\results_serial
+    --rr-max-batch 1 --time-slice 0.5 --save-cost 0.01 --restore-cost 0.01 `
+    --repeats 5 --out experiments\results_e2
+
+# E3 饥饿与老化（长任务占 60%，老化开/关）
+.\venv\Scripts\python.exe experiments\run_e3.py --repeats 3
+
+# E4 切换开销曲线（核心实验：quantum × levels 网格 + 切换成本扫描）
+.\venv\Scripts\python.exe experiments\run_e4.py --repeats 3
+
+# E5 准入控制（并发名额扫描 + Token 预算 + 消融）
+.\venv\Scripts\python.exe experiments\run_e5.py --repeats 3
+
+# 出图（需要先装 matplotlib：uv pip install --python .\venv\Scripts\python.exe matplotlib）
+.\venv\Scripts\python.exe experiments\plot_results.py
 
 # 复现上游 RR 崩溃
 .\venv\Scripts\python.exe experiments\run_experiments.py --policies rr --n 8 --repeats 1
+
+# 复现 v1 整批同步派发的历史数据（results_serial/）
+.\venv\Scripts\python.exe experiments\run_experiments.py `
+    --scenario poisson --profile typed --n 48 --agents 6 `
+    --rate 20 --max-concurrency 1 --base-quantum 0.2 --boost-interval 2 `
+    --sync-dispatch --repeats 3 --out experiments\results_serial
 ```
 
-结果写到 `--out` 目录：`summary.csv`、`summary.md`、`raw_<policy>.csv`、`workload.csv`。
-
-**串行推理（并发 1）实测，n=48，3 轮均值：**
-
-| 策略 | 平均等待 | 短任务周转 | 长任务周转 | 吞吐 |
-|---|---|---|---|---|
-| fifo | 5.67s | 5.72s | 5.68s | 3.52/s |
-| rr_fixed | 5.50s | 5.57s | 5.54s | 3.58/s |
-| mlfq | **5.00s** | **4.26s** | 6.01s | 3.58/s |
-
-结论：MLFQ 把**交互型短任务**的周转时间压低 **25.6%**，代价是长任务慢 5.8%——这正是 MLFQ 的设计意图（牺牲批处理保交互），不是缺陷。全局平均值会被长任务拉回去，报告里必须按任务类型拆分看。
+结果写到 `--out` 目录：`summary.csv`、`summary.md`、`raw_<policy>.csv`、`workload.csv`；
+E4 另有 `grid.csv` / `overhead.csv`；图在 `experiments/results_figures/`。
+完整数据与分析见 **`experiments/REPORT.md`（实验报告）**。
 
 > ⚠️ 实验里 FIFO 的 `batch_interval` 调到了 0.05s。默认 1.0s 会让它每轮空等一秒，测出来的是等待而非策略差异。要复现真实默认行为就加 `--fifo-batch-interval 1.0`。
+>
+> ⚠️ v2 起 MLFQ 默认**异步派发 + 准入控制名额**：并发限制在调度器准入点生效；FIFO/RR 对照组的名额由 Mock 信号量模拟（它们本来就把请求直接压给后端）。`results/` 与 `results_serial/` 是 v1 历史数据，读法见 `experiments/results/NOTES.md`。
 
 ---
 
@@ -151,9 +172,21 @@ uv pip install --python ".\venv\Scripts\python.exe" -r .\AIOS\requirements-runti
 |---|---|
 | W1 | ✅ 已完成：环境部署 + 内核跑通（就是本仓库） |
 | W2 | ✅ 已完成：RR 对照组、`MLFQScheduler` 接口冻结、MockLLM 模拟负载与指标打点 |
-| W3 | MLFQ 算法调优（异步派发、精确 quantum 判定）+ 抢占 / 上下文切换 |
-| W4 | 全面实验、出图、补资源感知最小集（有余力才做） |
-| W5 | 端到端验证、报告收尾（只有 4 周就并进 W4 末） |
+| W3 | ✅ 已完成：异步派发、单请求时间片 + 真抢占、上下文恢复闭环、准入接进内核 |
+| W4 | ✅ 已完成：E2–E5 全面实验、切换开销曲线、消融、出图 |
+| W5 | ✅ 已完成：E6 端到端验证、实验报告（`experiments/REPORT.md`） |
+
+---
+
+## 8.5 真实后端端到端（E6）
+
+1. `config.yaml`：`scheduler.policy: mlfq`、`llms.use_context_manager: true`、`scheduler.mlfq.base_quantum: 2.0`（Windows 下 0.5 会切太碎导致 Ollama 崩溃，见 §6）；
+2. 双击 `start-ollama.bat`、`start-kernel.bat`；
+3. `.\venv\Scripts\python.exe verify_kernel.py all --agents 3` → 应 PASS，且 `waiting_times` / `turnaround_times` **不再为空**（上游缺陷已修）；
+4. `.\venv\Scripts\python.exe experiments\e6_demo.py --long-tokens 300` → 短请求单片先完成、长请求约 6 片续跑出完整文章（prompt 已内置 `/no_think`）；
+5. 演示完把 `policy` 改回 `fifo`、`use_context_manager` 改回 `false`（默认安全配置）。
+
+实测存档与完整分析见 `experiments/REPORT.md` §8 与 `experiments/results_e6/`。
 
 ---
 

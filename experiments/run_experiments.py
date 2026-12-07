@@ -35,6 +35,7 @@ AGG_KEYS = [
     "wait_p50",
     "wait_p95",
     "wait_p99",
+    "wait_max",
     "turnaround_mean",
     "turnaround_p50",
     "turnaround_p95",
@@ -42,6 +43,16 @@ AGG_KEYS = [
     "throughput_rps",
     "jain_fairness",
     "long_over_short_turnaround",
+    "sch_preemptions",
+    "sch_requeues",
+    "sch_denied_concurrency",
+    "sch_denied_budget",
+    "mock_switches",
+    "mock_resumes",
+    "mock_save_time",
+    "mock_restore_time",
+    "mock_switch_cost_total",
+    "mock_executed_duration",
 ]
 
 
@@ -66,6 +77,14 @@ def aggregate(runs: List[Dict[str, Any]]) -> Dict[str, Any]:
     out["incomplete"] = first.get("incomplete", 0)
     out["wall_time"] = statistics.fmean(r["wall_time"] for r in runs)
     out["by_kind"] = first.get("by_kind", {})
+    # 有效计算占比 = 有效执行时间 / (有效执行时间 + 切换开销 C)
+    eff = out.get("mock_executed_duration", float("nan"))
+    cost = out.get("mock_switch_cost_total", float("nan"))
+    out["effective_compute_ratio"] = (
+        round(eff / (eff + cost), 4)
+        if eff == eff and cost == cost and (eff + cost) > 0
+        else float("nan")
+    )
     return out
 
 
@@ -115,11 +134,19 @@ def main(argv: List[str] | None = None) -> int:
     parser.add_argument("--include-broken-rr", action="store_true", help="加入上游缺陷版 RR")
     parser.add_argument("--fifo-batch-interval", type=float, default=0.05)
     parser.add_argument("--time-slice", type=float, default=1.0)
+    parser.add_argument("--rr-max-batch", type=int, default=16, help="RR 一轮派发数；1 = 教科书式单请求轮转")
     parser.add_argument("--levels", type=int, default=3)
     parser.add_argument("--base-quantum", type=float, default=0.5)
     parser.add_argument("--boost-interval", type=float, default=5.0)
     parser.add_argument("--max-batch", type=int, default=4)
     parser.add_argument("--no-aging", action="store_true")
+    parser.add_argument("--sync-dispatch", action="store_true", help="MLFQ 回到 v1 整批同步派发（复现历史数据）")
+    parser.add_argument("--no-preemptive", action="store_true", help="关闭 MLFQ R5 抢占")
+    parser.add_argument("--no-admission", action="store_true", help="关闭 MLFQ 准入控制（消融组）")
+    parser.add_argument("--token-budget", type=int, default=None, help="每 Agent Token 预算；缺省不启用")
+    parser.add_argument("--save-cost", type=float, default=0.0, help="每次上下文保存耗时（秒）")
+    parser.add_argument("--restore-cost", type=float, default=0.0, help="每次上下文恢复耗时（秒）")
+    parser.add_argument("--tokens-per-second", type=float, default=40.0)
     parser.add_argument("--out", default=str(Path(__file__).parent / "results"))
     args = parser.parse_args(argv)
 
@@ -152,6 +179,11 @@ def main(argv: List[str] | None = None) -> int:
         "boost_interval": args.boost_interval,
         "max_batch": args.max_batch,
         "enable_aging": not args.no_aging,
+        "async_dispatch": not args.sync_dispatch,
+        "preemptive": not args.no_preemptive,
+        "enable_admission": not args.no_admission,
+        "max_llm_concurrency": args.max_concurrency,
+        "default_token_budget": args.token_budget,
     }
 
     out_dir = Path(args.out)
@@ -159,14 +191,31 @@ def main(argv: List[str] | None = None) -> int:
 
     all_rows: List[Dict[str, Any]] = []
     for policy in policies:
+        # 并发限制放在哪一层：
+        # - MLFQ（开准入）：调度器准入点控制名额，Mock 不再设信号量，
+        #   否则排队发生在硬件层（FCFS），调度策略失去意义；
+        # - FIFO / RR / 关准入的 MLFQ：它们本来就把请求直接压给后端，
+        #   名额由 Mock 信号量模拟「硬件核数」。
+        if policy == "mlfq" and not args.no_admission:
+            mock_concurrency = None
+        else:
+            mock_concurrency = args.max_concurrency
+        policy_cfg = dict(common_cfg)
+        if policy == "rr_fixed":
+            policy_cfg["max_batch"] = args.rr_max_batch
         runs: List[Dict[str, Any]] = []
         for attempt in range(args.repeats):
             started = time.time()
             result = run_policy(
                 policy,
                 tasks,
-                cfg=common_cfg,
-                mock_kwargs={"max_concurrency": args.max_concurrency},
+                cfg=policy_cfg,
+                mock_kwargs={
+                    "max_concurrency": mock_concurrency,
+                    "context_save_cost": args.save_cost,
+                    "context_restore_cost": args.restore_cost,
+                    "tokens_per_second": args.tokens_per_second,
+                },
             )
             runs.append(result)
             summary = result["summary"]
@@ -193,8 +242,8 @@ def main(argv: List[str] | None = None) -> int:
     print(ascii_bars(all_rows, "turnaround_mean"))
 
     fields = ["policy", "count", "incomplete", "wall_time"] + AGG_KEYS + [
-        f"{k}_sd" for k in AGG_KEYS
-    ]
+        "effective_compute_ratio"
+    ] + [f"{k}_sd" for k in AGG_KEYS]
     write_csv(out_dir / "summary.csv", all_rows, fields)
     write_csv(
         out_dir / "workload.csv",

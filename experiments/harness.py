@@ -145,6 +145,12 @@ def build_scheduler(policy: str, mock: MockLLMAdapter, queues, cfg: Dict[str, An
             enable_aging=bool(cfg.get("enable_aging", True)),
             demote_ratio=float(cfg.get("demote_ratio", 0.9)),
             promote_ratio=float(cfg.get("promote_ratio", 0.25)),
+            async_dispatch=bool(cfg.get("async_dispatch", True)),
+            preemptive=bool(cfg.get("preemptive", True)),
+            enable_admission=bool(cfg.get("enable_admission", True)),
+            max_llm_concurrency=cfg.get("max_llm_concurrency"),
+            default_token_budget=cfg.get("default_token_budget"),
+            metrics_output=cfg.get("metrics_output"),
         )
 
     raise ValueError(f"unknown policy: {policy}")
@@ -220,6 +226,8 @@ def run_policy(
             for key, value in snap.items():
                 if key in ("agent_levels", "quantums", "queue_depth"):
                     continue
+                if isinstance(value, dict):
+                    continue  # metrics / ledger 等嵌套结构不进 CSV
                 extra[f"sch_{key}"] = value
         except Exception:
             pass
